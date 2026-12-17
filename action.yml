@@ -1,0 +1,198 @@
+name: AI review
+description: AI pull request review with Gemini
+author: suanTech
+
+inputs:
+  gemini_api_key:
+    description: Gemini API key from Google AI Studio.
+    required: true
+  github_token:
+    description: Token used to read the pull request and post the review. Pass github.token.
+    required: true
+  model:
+    description: Gemini model name.
+    required: false
+    default: gemini-4-neon
+  context_path:
+    description: Optional file in the calling repository, appended to the generic review instructions.
+    required: false
+    default: .github/review-context.md
+  exclude:
+    description: Newline-separated globs for files left out of the review.
+    required: false
+    default: |
+      **/pnpm-lock.yaml
+      **/package-lock.json
+      **/yarn.lock
+      **/bun.lock
+      **/bun.lockb
+      build/**
+      dist/**
+      drizzle/meta/**
+  max_comments:
+    description: Maximum number of inline comments.
+    required: false
+    default: '8'
+  pr_number:
+    description: Pull request number. Defaults to the pull request of the triggering event.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve pull request
+      id: pr
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+      run: |
+        set -euo pipefail
+        if [ -z "$PR_NUMBER" ]; then
+          echo "::error title=No pull request::Pass pr_number or run on a pull request event."
+          exit 1
+        fi
+        gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json baseRefOid,headRefOid,isCrossRepository \
+          --jq '"base_sha=\(.baseRefOid)\nhead_sha=\(.headRefOid)\nfork=\(.isCrossRepository)"' >> "$GITHUB_OUTPUT"
+        echo "number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
+    - name: Skip pull requests from forks
+      if: steps.pr.outputs.fork == 'true'
+      shell: bash
+      run: echo "::notice title=Review skipped::This pull request comes from a fork, so the AI review does not run on it."
+
+    - name: Prepare diff and prompt
+      id: prep
+      if: steps.pr.outputs.fork != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        PR_NUMBER: ${{ steps.pr.outputs.number }}
+        BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+        HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        EXCLUDE: ${{ inputs.exclude }}
+        CONTEXT_PATH: ${{ inputs.context_path }}
+        MAX_COMMENTS: ${{ inputs.max_comments }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        mkdir -p .review
+        excluded=()
+        excludes=()
+        : > .review/ignore
+        while IFS= read -r glob; do
+          glob="${glob%$'\r'}"
+          [ -z "$glob" ] && continue
+          excluded+=(":(glob)$glob")
+          excludes+=(":(exclude,glob)$glob")
+          echo "$glob" >> .review/ignore
+        done <<< "$EXCLUDE"
+
+        gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" \
+          --jq '.[] | select(.line != null) | {path, line, body}' > .review/existing.jsonl
+
+        git diff "$BASE_SHA...$HEAD_SHA" -- . "${excludes[@]}" > .review/pr.diff
+        changed=$(git diff --name-status "$BASE_SHA...$HEAD_SHA" -- . "${excludes[@]}")
+        skipped=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- "${excluded[@]}")
+
+        if [ ! -s .review/pr.diff ]; then
+          echo "Nothing to review after exclusions."
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        {
+          echo "You are reviewing pull request #${PR_NUMBER} in ${GITHUB_REPOSITORY} at commit ${HEAD_SHA}."
+          echo
+          echo "The repository is checked out at that commit. The diff against the base branch is in .review/pr.diff; read it with read_file (in chunks with start_line/end_line if it is long). You may read other files for context, but only comment on lines that are in the diff."
+          echo
+          echo "Changed files:"
+          echo "$changed"
+          if [ -n "$skipped" ]; then
+            echo
+            echo "Also changed but left out on purpose (do not review): $(echo "$skipped" | tr '\n' ' ')"
+          fi
+          echo
+          echo "Report at most ${MAX_COMMENTS} findings."
+          echo
+          echo "Comments already on this pull request. Do not repeat or rephrase anything already raised here:"
+          if [ -s .review/existing.jsonl ]; then
+            jq -r '"- \(.path):\(.line // "?"): \(.body)"' .review/existing.jsonl
+          else
+            echo "(none)"
+          fi
+          echo
+          echo "---"
+          echo
+          cat "$ACTION_PATH/review-instructions.md"
+          if [ -f "$CONTEXT_PATH" ]; then
+            echo
+            echo "---"
+            echo
+            echo "# Repository context"
+            echo
+            cat "$CONTEXT_PATH"
+          fi
+        } > .review/prompt.md
+
+        delim="PROMPT_$(openssl rand -hex 8)"
+        {
+          echo "prompt<<$delim"
+          cat .review/prompt.md
+          echo "$delim"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Run Gemini review
+      id: gemini
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      uses: google-github-actions/run-gemini-cli@v0
+      env:
+        GEMINI_CLI_TRUST_WORKSPACE: 'true'
+      with:
+        gemini_api_key: ${{ inputs.gemini_api_key }}
+        gemini_model: ${{ inputs.model }}
+        gemini_cli_version: 0.74.0
+        upload_artifacts: true
+        workflow_name: ai-review
+        prompt: ${{ steps.prep.outputs.prompt }}
+        settings: |-
+          {
+            "model": {
+              "maxSessionTurns": 25
+            },
+            "context": {
+              "fileFiltering": {
+                "customIgnoreFilePaths": [".review/ignore"]
+              }
+            },
+            "tools": {
+              "core": ["read_file", "list_directory", "glob", "grep_search"]
+            }
+          }
+
+    - name: Save review output
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      shell: bash
+      env:
+        GEMINI_RESPONSE: ${{ steps.gemini.outputs.summary }}
+      run: printf '%s' "$GEMINI_RESPONSE" > .review/review.json
+
+    - uses: actions/setup-node@v4
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      with:
+        node-version: 24
+
+    - name: Post review
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        PR_NUMBER: ${{ steps.pr.outputs.number }}
+        HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        MAX_COMMENTS: ${{ inputs.max_comments }}
+        REVIEW_FILE: .review/review.json
+        DIFF_FILE: .review/pr.diff
+        EXISTING_FILE: .review/existing.jsonl
+        ACTION_PATH: ${{ github.action_path }}
+      run: node "$ACTION_PATH/dist/post-review.mjs"

@@ -1,33 +1,6 @@
-import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import {
-	buildPlan,
-	parseDiffLines,
-	parseExistingComments,
-	parseReview,
-	replaceBlock
-} from './review.ts';
-
-function required(name: string) {
-	const value = process.env[name];
-	if (!value) {
-		throw new Error(`${name} is not set`);
-	}
-	return value;
-}
-
-function gh(args: string[], input?: string) {
-	const result = spawnSync('gh', args, { input, encoding: 'utf8' });
-	if (result.error) {
-		throw result.error;
-	}
-	if (result.status !== 0) {
-		throw new Error(
-			`gh ${args.slice(0, 3).join(' ')} failed (exit ${String(result.status)}): ${result.stderr}${result.stdout}`
-		);
-	}
-	return result.stdout;
-}
+import { buildPlan, parseDiffLines, parseExistingComments, parseReview } from './review.ts';
+import { gh, required, writeBodyBlock } from './gh.ts';
 
 function main() {
 	const reviewFile = required('REVIEW_FILE');
@@ -52,9 +25,7 @@ function main() {
 			JSON.stringify(plan.review)
 		);
 	}
-	const current = JSON.parse(gh(['api', prPath])) as { body: string | null };
-	const body = replaceBlock(current.body ?? '', plan.block);
-	gh(['api', '--method', 'PATCH', prPath, '--input', '-'], JSON.stringify({ body }));
+	writeBodyBlock(prPath, plan.block);
 	console.log(
 		`Posted ${String(plan.review?.comments.length ?? 0)} inline comment(s) and updated the PR description on ${repo}#${prNumber}`
 	);

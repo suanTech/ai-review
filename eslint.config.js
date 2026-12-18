@@ -81,7 +81,7 @@ export default defineConfig(
 		}
 	},
 	{
-		files: ['src/post-review.ts', 'build.mjs'],
+		files: ['src/post-review.ts', 'src/gate-diff.ts', 'src/report-cost.ts', 'build.mjs'],
 		rules: { 'no-console': 'off' }
 	},
 	{

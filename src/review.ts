@@ -86,6 +86,10 @@ const MAX_FILES = 10;
 export const BLOCK_START = '<!-- ai-review:start -->';
 export const BLOCK_END = '<!-- ai-review:end -->';
 
+export function wrapBlock(content: string) {
+	return `${BLOCK_START}\n### AI review\n\n${content}\n${BLOCK_END}`;
+}
+
 export function parseReview(text: string): Review {
 	const start = text.indexOf('{');
 	const end = text.lastIndexOf('}');
@@ -366,7 +370,7 @@ export function buildBlock(review: Review, loose: Finding[], options: BlockOptio
 	if (!hasFindings) {
 		parts.push('Nothing worth changing before merge.');
 	}
-	return `${BLOCK_START}\n### AI review\n\n${parts.join('\n\n')}\n${BLOCK_END}`;
+	return wrapBlock(parts.join('\n\n'));
 }
 
 export function replaceBlock(body: string, block: string) {

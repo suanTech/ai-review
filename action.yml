@@ -37,6 +37,22 @@ inputs:
     description: Pull request number. Defaults to the pull request of the triggering event.
     required: false
     default: ''
+  max_diff_lines:
+    description: Largest diff to review, in changed lines (added plus removed) after exclusions. Larger pull requests are skipped with a note in the description.
+    required: false
+    default: '1500'
+  input_cost_per_million:
+    description: USD per million uncached input tokens, used for the cost estimate.
+    required: false
+    default: '3'
+  cached_input_cost_per_million:
+    description: USD per million cached input tokens, used for the cost estimate.
+    required: false
+    default: '0.30'
+  output_cost_per_million:
+    description: USD per million output tokens (candidates plus thoughts), used for the cost estimate.
+    required: false
+    default: '15'
 
 runs:
   using: composite
@@ -61,6 +77,11 @@ runs:
       if: steps.pr.outputs.fork == 'true'
       shell: bash
       run: echo "::notice title=Review skipped::This pull request comes from a fork, so the AI review does not run on it."
+
+    - uses: actions/setup-node@v4
+      if: steps.pr.outputs.fork != 'true'
+      with:
+        node-version: 24
 
     - name: Prepare diff and prompt
       id: prep
@@ -105,7 +126,7 @@ runs:
         {
           echo "You are reviewing pull request #${PR_NUMBER} in ${GITHUB_REPOSITORY} at commit ${HEAD_SHA}."
           echo
-          echo "The repository is checked out at that commit. The diff against the base branch is in .review/pr.diff; read it with read_file (in chunks with start_line/end_line if it is long). You may read other files for context, but only comment on lines that are in the diff."
+          echo "The repository is checked out at that commit. Only comment on lines that are in the diff."
           echo
           echo "Changed files:"
           echo "$changed"
@@ -115,6 +136,17 @@ runs:
           fi
           echo
           echo "Report at most ${MAX_COMMENTS} findings."
+          echo
+          # WHY: gemini-cli receives the prompt as one argument, which Linux caps at 128 KiB.
+          if [ "$(wc -c < .review/pr.diff)" -le 80000 ]; then
+            echo "The full diff against the base branch:"
+            echo
+            echo "<diff>"
+            cat .review/pr.diff
+            echo "</diff>"
+          else
+            echo "The diff is too long to include here. Read it from .review/pr.diff with read_file, in chunks with start_line/end_line."
+          fi
           echo
           echo "Comments already on this pull request. Do not repeat or rephrase anything already raised here:"
           if [ -s .review/existing.jsonl ]; then
@@ -143,9 +175,21 @@ runs:
           echo "$delim"
         } >> "$GITHUB_OUTPUT"
 
+    - name: Check diff size
+      id: gate
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        PR_NUMBER: ${{ steps.pr.outputs.number }}
+        DIFF_FILE: .review/pr.diff
+        MAX_DIFF_LINES: ${{ inputs.max_diff_lines }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: node "$ACTION_PATH/dist/gate-diff.mjs"
+
     - name: Run Gemini review
       id: gemini
-      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
       uses: google-github-actions/run-gemini-cli@v0
       env:
         GEMINI_CLI_TRUST_WORKSPACE: 'true'
@@ -159,7 +203,7 @@ runs:
         settings: |-
           {
             "model": {
-              "maxSessionTurns": 25
+              "maxSessionTurns": 8
             },
             "context": {
               "fileFiltering": {
@@ -167,24 +211,31 @@ runs:
               }
             },
             "tools": {
-              "core": ["read_file", "list_directory", "glob", "grep_search"]
+              "core": ["read_file"]
             }
           }
 
+    - name: Report review cost
+      if: ${{ !cancelled() && steps.gemini.outcome != 'skipped' }}
+      continue-on-error: true
+      shell: bash
+      env:
+        STATS_FILE: gemini-artifacts/stdout.log
+        INPUT_COST_PER_MILLION: ${{ inputs.input_cost_per_million }}
+        CACHED_INPUT_COST_PER_MILLION: ${{ inputs.cached_input_cost_per_million }}
+        OUTPUT_COST_PER_MILLION: ${{ inputs.output_cost_per_million }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: node "$ACTION_PATH/dist/report-cost.mjs" || true
+
     - name: Save review output
-      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
       shell: bash
       env:
         GEMINI_RESPONSE: ${{ steps.gemini.outputs.summary }}
       run: printf '%s' "$GEMINI_RESPONSE" > .review/review.json
 
-    - uses: actions/setup-node@v4
-      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
-      with:
-        node-version: 24
-
     - name: Post review
-      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true'
+      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}

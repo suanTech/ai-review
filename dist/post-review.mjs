@@ -5,7 +5,6 @@ var __export = (target, all) => {
 };
 
 // src/post-review.ts
-import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
@@ -19786,6 +19785,13 @@ var MAX_COMMENTS = 8;
 var MAX_FILES = 10;
 var BLOCK_START = "<!-- ai-review:start -->";
 var BLOCK_END = "<!-- ai-review:end -->";
+function wrapBlock(content) {
+  return `${BLOCK_START}
+### AI review
+
+${content}
+${BLOCK_END}`;
+}
 function parseReview(text2) {
   const start = text2.indexOf("{");
   const end = text2.lastIndexOf("}");
@@ -20017,11 +20023,7 @@ ${review.diagram}
   if (!hasFindings) {
     parts.push("Nothing worth changing before merge.");
   }
-  return `${BLOCK_START}
-### AI review
-
-${parts.join("\n\n")}
-${BLOCK_END}`;
+  return wrapBlock(parts.join("\n\n"));
 }
 function replaceBlock(body, block) {
   const start = body.indexOf(BLOCK_START);
@@ -20061,7 +20063,8 @@ function buildPlan(review, diffLines, context) {
   };
 }
 
-// src/post-review.ts
+// src/gh.ts
+import { spawnSync } from "node:child_process";
 function required2(name) {
   const value = process.env[name];
   if (!value) {
@@ -20081,6 +20084,13 @@ function gh(args, input2) {
   }
   return result.stdout;
 }
+function writeBodyBlock(prPath, block) {
+  const current = JSON.parse(gh(["api", prPath]));
+  const body = replaceBlock(current.body ?? "", block);
+  gh(["api", "--method", "PATCH", prPath, "--input", "-"], JSON.stringify({ body }));
+}
+
+// src/post-review.ts
 function main() {
   const reviewFile = required2("REVIEW_FILE");
   const diffFile = required2("DIFF_FILE");
@@ -20102,9 +20112,7 @@ function main() {
       JSON.stringify(plan.review)
     );
   }
-  const current = JSON.parse(gh(["api", prPath]));
-  const body = replaceBlock(current.body ?? "", plan.block);
-  gh(["api", "--method", "PATCH", prPath, "--input", "-"], JSON.stringify({ body }));
+  writeBodyBlock(prPath, plan.block);
   console.log(
     `Posted ${String(plan.review?.comments.length ?? 0)} inline comment(s) and updated the PR description on ${repo}#${prNumber}`
   );

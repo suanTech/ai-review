@@ -1,6 +1,48 @@
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
 import { buildPlan, parseDiffLines, parseExistingComments, parseReview } from './review.ts';
 import { gh, required, writeBodyBlock } from './gh.ts';
+import {
+	parseApproveMinConfidence,
+	parseRequestChangesOn,
+	postWithFallback,
+	staleReviewIds,
+	type PastReview,
+	type ReviewPayload
+} from './verdict.ts';
+
+function dismissStale(prPath: string, verdict: Parameters<typeof staleReviewIds>[1], sha: string) {
+	const reviews = JSON.parse(
+		gh(['api', '--paginate', '--slurp', `${prPath}/reviews`])
+	) as PastReview[][];
+	for (const id of staleReviewIds(reviews.flat(), verdict)) {
+		try {
+			gh(
+				['api', '--method', 'PUT', `${prPath}/reviews/${String(id)}/dismissals`, '--input', '-'],
+				JSON.stringify({ message: `Superseded by a newer AI review on ${sha}` })
+			);
+		} catch (error) {
+			console.log(
+				`::warning title=Stale review not dismissed::${error instanceof Error ? error.message : String(error)}`
+			);
+		}
+	}
+}
+
+function postReview(prPath: string, payload: ReviewPayload | null) {
+	if (!payload) {
+		return;
+	}
+	const { downgraded } = postWithFallback(
+		(body) =>
+			gh(['api', '--method', 'POST', `${prPath}/reviews`, '--input', '-'], JSON.stringify(body)),
+		payload
+	);
+	if (downgraded) {
+		console.log(
+			'::notice title=Approval not permitted::GitHub Actions cannot approve pull requests here, so the review was posted as a comment. Enable Settings, Actions, General, Workflow permissions, "Allow GitHub Actions to create and approve pull requests".'
+		);
+	}
+}
 
 function main() {
 	const reviewFile = required('REVIEW_FILE');
@@ -15,19 +57,26 @@ function main() {
 	const plan = buildPlan(review, parseDiffLines(readFileSync(diffFile, 'utf8')), {
 		headSha,
 		existing: parseExistingComments(readFileSync(existingFile, 'utf8')),
+		verdictOptions: {
+			requestChangesOn: parseRequestChangesOn(process.env['REQUEST_CHANGES_ON']),
+			approveMinConfidence: parseApproveMinConfidence(process.env['APPROVE_MIN_CONFIDENCE'])
+		},
 		...(Number.isInteger(maxComments) && maxComments > 0 ? { maxComments } : {})
 	});
 
 	const prPath = `repos/${repo}/pulls/${prNumber}`;
-	if (plan.review) {
-		gh(
-			['api', '--method', 'POST', `${prPath}/reviews`, '--input', '-'],
-			JSON.stringify(plan.review)
+	postReview(prPath, plan.review);
+	writeBodyBlock(prPath, plan.block);
+	appendFileSync(required('GITHUB_OUTPUT'), `verdict=${plan.verdict}\n`);
+	try {
+		dismissStale(prPath, plan.verdict, headSha);
+	} catch (error) {
+		console.log(
+			`::warning title=Stale reviews not checked::${error instanceof Error ? error.message : String(error)}`
 		);
 	}
-	writeBodyBlock(prPath, plan.block);
 	console.log(
-		`Posted ${String(plan.review?.comments.length ?? 0)} inline comment(s) and updated the PR description on ${repo}#${prNumber}`
+		`Posted a ${plan.verdict} review with ${String(plan.review?.comments.length ?? 0)} inline comment(s) and updated the PR description on ${repo}#${prNumber}`
 	);
 }
 

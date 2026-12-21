@@ -3,6 +3,8 @@ import {
 	DEFAULT_MAX_DIFF_LINES,
 	checkDiffSize,
 	countChangedLines,
+	dropExcludedFiles,
+	parseGlobs,
 	parseMaxDiffLines,
 	tooLargeBlock
 } from './diff-size';
@@ -84,18 +86,87 @@ describe('parseMaxDiffLines', () => {
 	});
 });
 
+describe('parseGlobs', () => {
+	it('splits lines, trims and drops blanks', () => {
+		expect(parseGlobs(' **/*.lock \r\n\n**/dist/**\n')).toStrictEqual(['**/*.lock', '**/dist/**']);
+	});
+
+	it('returns nothing for undefined', () => {
+		expect(parseGlobs(undefined)).toStrictEqual([]);
+	});
+});
+
+describe('dropExcludedFiles', () => {
+	const multi = [
+		'diff --git a/src/a.ts b/src/a.ts',
+		'@@ -1 +1 @@',
+		'-a',
+		'+b',
+		'diff --git a/src/a.spec.ts b/src/a.spec.ts',
+		'@@ -1 +1 @@',
+		'-a',
+		'+b',
+		'diff --git a/pnpm-lock.yaml b/pnpm-lock.yaml',
+		'@@ -1 +1 @@',
+		'-a',
+		'+b',
+		'diff --git a/src/__tests__/x.ts b/src/__tests__/x.ts',
+		'@@ -1 +1 @@',
+		'-a',
+		'+b',
+		''
+	].join('\n');
+
+	it('keeps everything without globs', () => {
+		expect(dropExcludedFiles(multi, [])).toBe(multi);
+	});
+
+	it('drops matching files at any depth, including the repository root', () => {
+		const kept = dropExcludedFiles(multi, ['**/*.spec.*', '**/pnpm-lock.yaml', '**/__tests__/**']);
+		expect(kept).toBe(multi.split('diff --git a/src/a.spec.ts')[0]);
+		expect(countChangedLines(kept)).toBe(2);
+	});
+
+	it('leaves non-matching files alone', () => {
+		expect(dropExcludedFiles(multi, ['**/*.snap'])).toBe(multi);
+	});
+});
+
 describe('checkDiffSize', () => {
 	it('passes a diff at the limit', () => {
-		expect(checkDiffSize(diff, 7)).toStrictEqual({ lines: 7, maxLines: 7, tooLarge: false });
+		expect(checkDiffSize(diff, 7)).toStrictEqual({
+			lines: 7,
+			total: 7,
+			maxLines: 7,
+			tooLarge: false
+		});
 	});
 
 	it('flags a diff over the limit', () => {
-		expect(checkDiffSize(diff, 6)).toStrictEqual({ lines: 7, maxLines: 6, tooLarge: true });
+		expect(checkDiffSize(diff, 6)).toStrictEqual({
+			lines: 7,
+			total: 7,
+			maxLines: 6,
+			tooLarge: true
+		});
+	});
+
+	it('counts only code against the limit but reports the total', () => {
+		expect(checkDiffSize(diff, 3, ['**/new.ts', '**/gone.ts'])).toStrictEqual({
+			lines: 3,
+			total: 7,
+			maxLines: 3,
+			tooLarge: false
+		});
+	});
+
+	it('flags a diff whose code alone is over the limit', () => {
+		expect(checkDiffSize(diff, 2, ['**/new.ts']).tooLarge).toBe(true);
 	});
 });
 
 describe('tooLargeBlock', () => {
-	const block = tooLargeBlock(2345, 1500);
+	const block = tooLargeBlock(2345, 5000, 1500);
 
 	it('wraps the message in the review markers with the heading', () => {
 		expect(block.startsWith(`${BLOCK_START}\n### AI review\n\n`)).toBe(true);
@@ -104,7 +175,8 @@ describe('tooLargeBlock', () => {
 
 	it('states the line count and the limit', () => {
 		expect(block).toContain('too large for AI review');
-		expect(block).toContain('2,345 lines');
+		expect(block).toContain('2,345 lines of code');
+		expect(block).toContain('5,000 in total');
 		expect(block).toContain('the limit is 1,500');
 	});
 

@@ -436,8 +436,9 @@ describe('buildPlan', () => {
 			{ headSha: 'abc123', existing: [] }
 		);
 		expect(plan.review?.commit_id).toBe('abc123');
-		expect(plan.review?.event).toBe('COMMENT');
-		expect(plan.review?.body).toBe('');
+		expect(plan.review?.event).toBe('REQUEST_CHANGES');
+		expect(plan.review?.body).toContain('Changes requested');
+		expect(plan.block).toContain('**Verdict: Changes requested**');
 		expect(plan.review?.comments).toStrictEqual([
 			{
 				path: 'src/a.ts',
@@ -450,18 +451,45 @@ describe('buildPlan', () => {
 		expect(plan.block).toContain('`src/a.ts` line 500');
 	});
 
-	it('posts no review when there are no findings but still builds the block', () => {
-		const plan = buildPlan({ ...review, findings: [] }, lines, { headSha: 'abc', existing: [] });
+	it('posts a comment review with an empty body for P2 findings', () => {
+		const plan = buildPlan(
+			{ ...review, findings: [finding({ line: 11, priority: 'P2' })] },
+			lines,
+			{
+				headSha: 'abc',
+				existing: []
+			}
+		);
+		expect(plan.verdict).toBe('COMMENT');
+		expect(plan.review?.event).toBe('COMMENT');
+		expect(plan.review?.body).toBe('');
+		expect(plan.block).toContain('**Verdict: Comment**');
+	});
+
+	it('posts no review for a comment verdict without inline comments', () => {
+		const plan = buildPlan({ ...review, confidence: 3, findings: [] }, lines, {
+			headSha: 'abc',
+			existing: []
+		});
 		expect(plan.review).toBeNull();
+	});
+
+	it('approves with an empty review when there are no findings and confidence is high', () => {
+		const plan = buildPlan({ ...review, findings: [] }, lines, { headSha: 'abc', existing: [] });
+		expect(plan.verdict).toBe('APPROVE');
+		expect(plan.review?.event).toBe('APPROVE');
+		expect(plan.review?.comments).toStrictEqual([]);
+		expect(plan.block).toContain('**Verdict: Approve**');
 		expect(plan.block).toContain('Nothing worth changing before merge.');
 	});
 
-	it('posts no review when every finding repeats an existing comment', () => {
+	it('keeps requesting changes without new inline comments when a P1 repeats an existing comment', () => {
 		const plan = buildPlan({ ...review, findings: [finding({ line: 11 })] }, lines, {
 			headSha: 'abc',
 			existing: [{ path: 'src/a.ts', line: 11 }]
 		});
-		expect(plan.review).toBeNull();
+		expect(plan.review?.event).toBe('REQUEST_CHANGES');
+		expect(plan.review?.comments).toStrictEqual([]);
 	});
 });
 

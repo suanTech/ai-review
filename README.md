@@ -60,6 +60,10 @@ The full diff goes into the prompt, so the model does not have to fetch it (a di
 
 This repository is private. For other private repositories to use it, enable access under Settings, Actions, General, Access, "Accessible from repositories owned by the user".
 
+## Releases
+
+Every push to `main` that passes CI is tagged with a CalVer version, `YYYY.MM.DD.N` (UTC, `N` counts that day's releases), and published as a GitHub Release. The `v1` tag moves to each new release automatically, so `suanTech/ai-review@v1` always tracks the latest. To avoid updates, pin an exact tag such as `suanTech/ai-review@2026.12.21.1`. A commit message containing `BREAKING` or `[no-v1]` is released but leaves `v1` where it is.
+
 ## Development
 
 ```sh

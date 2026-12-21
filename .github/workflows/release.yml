@@ -1,0 +1,62 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      SHA: ${{ github.sha }}
+      HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Tag and release
+        id: tag
+        run: |
+          set -euo pipefail
+          version=""
+          for attempt in 1 2 3 4 5; do
+            candidate=$(gh api --paginate "repos/${REPO}/git/matching-refs/tags/" --jq '.[].ref | sub("^refs/tags/"; "")' | node dist/next-version.mjs)
+            tag_sha=$(gh api -X POST "repos/${REPO}/git/tags" -f tag="$candidate" -f message="Release $candidate" -f object="$SHA" -f type=commit --jq .sha)
+            if gh api -X POST "repos/${REPO}/git/refs" -f ref="refs/tags/$candidate" -f sha="$tag_sha" --silent 2>err.txt; then
+              version="$candidate"
+              break
+            fi
+            grep -q 'Reference already exists' err.txt || { cat err.txt; exit 1; }
+            echo "Tag $candidate already exists, retrying (attempt $attempt)"
+          done
+          [ -n "$version" ] || { echo "Could not create a tag after 5 attempts"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          gh release create "$version" --generate-notes --verify-tag --title "$version"
+
+      - name: Move v1
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          if printf '%s' "$HEAD_MESSAGE" | grep -qE 'BREAKING|\[no-v1\]'; then
+            echo "Not moving v1: the head commit message contains BREAKING or [no-v1]"
+            exit 0
+          fi
+          gh api -X PATCH "repos/${REPO}/git/refs/tags/v1" -f sha="$SHA" -F force=true --silent
+          echo "Moved v1 to $SHA ($VERSION)"

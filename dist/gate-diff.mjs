@@ -19908,7 +19908,9 @@ function main() {
   }
   const repo = required2("GITHUB_REPOSITORY");
   const prNumber = required2("PR_NUMBER");
-  writeBodyBlock(`repos/${repo}/pulls/${prNumber}`, tooLargeBlock(lines, total, maxLines));
+  if (process.env["DRY_RUN"] !== "true") {
+    writeBodyBlock(`repos/${repo}/pulls/${prNumber}`, tooLargeBlock(lines, total, maxLines));
+  }
   console.log(
     `::notice title=Review skipped::The diff has ${summary}, over the limit of ${String(maxLines)}.`
   );

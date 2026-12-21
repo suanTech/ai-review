@@ -4,8 +4,9 @@ var __export = (target, all) => {
     __defProp(target, name, { get: all[name], enumerable: true });
 };
 
-// src/report-cost.ts
-import { appendFileSync, readFileSync } from "node:fs";
+// src/generate-review.ts
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -1234,14 +1235,14 @@ function codePointLength(str) {
   const units = str.length;
   if (!highSurrogate.test(str))
     return units;
-  let count2 = units;
+  let count = units;
   for (let i = 0; i < units - 1; i++) {
     if ((str.charCodeAt(i) & 64512) === 55296 && (str.charCodeAt(i + 1) & 64512) === 56320) {
-      count2--;
+      count--;
       i++;
     }
   }
-  return count2;
+  return count;
 }
 function getLengthableOrigin(input2) {
   if (Array.isArray(input2))
@@ -5624,8 +5625,8 @@ function az_default() {
 }
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/be.js
-function getBelarusianPlural(count2, one, few, many) {
-  const absCount = Math.abs(count2);
+function getBelarusianPlural(count, one, few, many) {
+  const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
   const lastTwoDigits = absCount % 100;
   if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
@@ -8272,8 +8273,8 @@ function hu_default() {
 }
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/hy.js
-function getArmenianPlural(count2, one, many) {
-  return Math.abs(count2) === 1 ? one : many;
+function getArmenianPlural(count, one, many) {
+  return Math.abs(count) === 1 ? one : many;
 }
 function withDefiniteArticle(word) {
   if (!word)
@@ -9357,8 +9358,8 @@ function ko_default() {
 }
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/lt.js
-var capitalizeFirstCharacter = (text) => {
-  return text.charAt(0).toUpperCase() + text.slice(1);
+var capitalizeFirstCharacter = (text2) => {
+  return text2.charAt(0).toUpperCase() + text2.slice(1);
 };
 function getUnitTypeFromNumber(number4) {
   const abs = Math.abs(number4);
@@ -11011,8 +11012,8 @@ function ro_default() {
 }
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/locales/ru.js
-function getRussianPlural(count2, one, few, many) {
-  const absCount = Math.abs(count2);
+function getRussianPlural(count, one, few, many) {
+  const absCount = Math.abs(count);
   const lastDigit = absCount % 10;
   const lastTwoDigits = absCount % 100;
   if (lastTwoDigits >= 11 && lastTwoDigits <= 19) {
@@ -15858,7 +15859,7 @@ function foldObjects(members2) {
     objects.push(member);
   }
   const properties = {};
-  const required2 = /* @__PURE__ */ new Set();
+  const required3 = /* @__PURE__ */ new Set();
   for (const object2 of objects) {
     for (const key in object2.properties) {
       if (Object.prototype.hasOwnProperty.call(properties, key))
@@ -15875,11 +15876,11 @@ function foldObjects(members2) {
       assignProp(properties, key, merged);
     }
     for (const key of object2.required ?? [])
-      required2.add(key);
+      required3.add(key);
   }
   const folded = { type: "object", properties };
-  if (required2.size)
-    folded.required = [...required2];
+  if (required3.size)
+    folded.required = [...required3];
   if (objects.every((object2) => object2.additionalProperties === false)) {
     folded.additionalProperties = false;
   } else {
@@ -19725,51 +19726,26 @@ function date4(params) {
 }
 
 // src/cost.ts
-var count = external_exports.number().nonnegative().catch(0);
-var statsSchema = external_exports.object({
-  stats: external_exports.object({
-    models: external_exports.record(
-      external_exports.string(),
-      external_exports.object({
-        api: external_exports.object({ totalRequests: count }).catch({ totalRequests: 0 }),
-        tokens: external_exports.object({
-          prompt: external_exports.number().nonnegative(),
-          candidates: external_exports.number().nonnegative(),
-          cached: count,
-          thoughts: count
-        })
-      })
-    ),
-    tools: external_exports.object({ totalCalls: count }).catch({ totalCalls: 0 })
+var usageSchema = external_exports.object({
+  usageMetadata: external_exports.object({
+    promptTokenCount: external_exports.number().nonnegative(),
+    cachedContentTokenCount: external_exports.number().nonnegative().default(0),
+    candidatesTokenCount: external_exports.number().nonnegative().default(0),
+    thoughtsTokenCount: external_exports.number().nonnegative().default(0)
   })
 });
 var DEFAULT_RATES = { input: 3, cachedInput: 0.3, output: 15 };
-function parseUsage(text) {
-  let raw;
-  try {
-    raw = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  const result = statsSchema.safeParse(raw);
+function parseUsage(data) {
+  const result = usageSchema.safeParse(data);
   if (!result.success) {
     return null;
   }
-  const models = Object.values(result.data.stats.models);
-  if (models.length === 0) {
-    return null;
-  }
-  const usage = models.reduce(
-    (sum, m) => ({
-      requests: sum.requests + m.api.totalRequests,
-      toolCalls: 0,
-      inputTokens: sum.inputTokens + m.tokens.prompt,
-      cachedTokens: sum.cachedTokens + Math.min(m.tokens.cached, m.tokens.prompt),
-      outputTokens: sum.outputTokens + m.tokens.candidates + m.tokens.thoughts
-    }),
-    { requests: 0, toolCalls: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0 }
-  );
-  return { ...usage, toolCalls: result.data.stats.tools.totalCalls };
+  const m = result.data.usageMetadata;
+  return {
+    inputTokens: m.promptTokenCount,
+    cachedTokens: Math.min(m.promptTokenCount, m.cachedContentTokenCount),
+    outputTokens: m.candidatesTokenCount + m.thoughtsTokenCount
+  };
 }
 function parseRate(value, fallback) {
   const parsed = Number(value?.trim() || Number.NaN);
@@ -19783,30 +19759,181 @@ var formatCount = (value) => value.toLocaleString("en-US");
 function costLine(usage, rates) {
   const uncached = usage.inputTokens - usage.cachedTokens;
   return [
-    `AI review cost: ${formatCount(usage.requests)} requests`,
-    `${formatCount(usage.toolCalls)} tool calls`,
+    "AI review cost: 1 request",
     `${formatCount(usage.inputTokens)} input tokens (${formatCount(usage.cachedTokens)} cached, ${formatCount(uncached)} uncached)`,
     `${formatCount(usage.outputTokens)} output tokens`,
     `about $${estimateCost(usage, rates).toFixed(2)}`
   ].join(", ");
 }
 
-// src/report-cost.ts
-function main() {
-  const statsFile = process.env["STATS_FILE"];
-  if (!statsFile) {
-    return;
+// src/review.ts
+var text = external_exports.string().trim().min(1);
+var PRIORITIES = ["P1", "P2", "P3"];
+var CATEGORIES = ["Bug", "Security", "Data", "Test", "Performance", "Maintainability"];
+var findingSchema = external_exports.object({
+  path: external_exports.string().min(1),
+  line: external_exports.number().int().positive(),
+  startLine: external_exports.number().int().positive().optional(),
+  priority: external_exports.enum(PRIORITIES),
+  category: external_exports.enum(CATEGORIES),
+  body: text,
+  suggestion: external_exports.string().optional(),
+  fixText: external_exports.string().trim().optional()
+}).refine((f) => Boolean(f.suggestion?.trim()) || Boolean(f.fixText), {
+  error: "each finding needs a suggestion or a fixText",
+  path: ["fix"]
+});
+var reviewSchema = external_exports.object({
+  confidence: external_exports.number().int().min(1).max(5),
+  confidenceReason: text,
+  gaps: external_exports.array(text).optional(),
+  keyPoints: external_exports.array(text).min(1),
+  diagram: external_exports.string().optional(),
+  files: external_exports.array(external_exports.object({ path: text, change: text })),
+  findings: external_exports.array(findingSchema)
+}).refine((r) => r.confidence === 5 || r.findings.length > 0 || (r.gaps?.length ?? 0) > 0, {
+  error: "confidence below 5 needs at least one finding or a non-empty gaps list",
+  path: ["gaps"]
+});
+var existingSchema = external_exports.object({
+  path: external_exports.string(),
+  line: external_exports.number().int().nullable()
+});
+var DIAGRAM_KEYWORDS = [
+  "sequenceDiagram",
+  "flowchart",
+  "graph",
+  "classDiagram",
+  "stateDiagram",
+  "erDiagram",
+  "journey",
+  "gantt",
+  "pie"
+];
+function cleanDiagram(source) {
+  if (source === void 0 || source.includes("```")) {
+    return void 0;
   }
-  const usage = parseUsage(readFileSync(statsFile, "utf8"));
-  if (!usage) {
-    return;
+  const trimmed = source.trim();
+  const first = trimmed.split("\n").find((l) => l.trim() !== "" && !l.trim().startsWith("%%"));
+  if (!first) {
+    return void 0;
   }
+  const keyword = first.trim().split(/[\s;]/)[0] ?? "";
+  return DIAGRAM_KEYWORDS.includes(keyword) ? trimmed : void 0;
+}
+function parseReview(text2) {
+  const start = text2.indexOf("{");
+  const end = text2.lastIndexOf("}");
+  if (start === -1 || end < start) {
+    throw new Error("No JSON object found in the review output");
+  }
+  let raw;
+  try {
+    raw = JSON.parse(text2.slice(start, end + 1));
+  } catch (error62) {
+    throw new Error(
+      `Review output is not valid JSON: ${error62 instanceof Error ? error62.message : String(error62)}`,
+      { cause: error62 }
+    );
+  }
+  const result = reviewSchema.safeParse(raw);
+  if (!result.success) {
+    throw new Error(`Review JSON has the wrong shape: ${external_exports.prettifyError(result.error)}`);
+  }
+  return { ...result.data, diagram: cleanDiagram(result.data.diagram) };
+}
+
+// src/gemini.ts
+function outputSchema() {
+  const schema = external_exports.toJSONSchema(reviewSchema, {
+    override({ jsonSchema }) {
+      delete jsonSchema.minLength;
+      if (jsonSchema.exclusiveMinimum === 0) {
+        delete jsonSchema.exclusiveMinimum;
+        jsonSchema.minimum = 1;
+      }
+    }
+  });
+  delete schema.$schema;
+  return schema;
+}
+var responseSchema = external_exports.object({
+  candidates: external_exports.tuple([
+    external_exports.object({
+      finishReason: external_exports.literal("STOP"),
+      content: external_exports.object({
+        parts: external_exports.array(external_exports.object({ text: external_exports.string(), thought: external_exports.boolean().optional() }))
+      })
+    })
+  ])
+});
+function requestBody(input2) {
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: input2.instructions }] },
+    contents: [{ role: "user", parts: [{ text: input2.prompt }] }],
+    generationConfig: {
+      candidateCount: 1,
+      maxOutputTokens: 8192,
+      responseFormat: { text: { mimeType: "APPLICATION_JSON", schema: outputSchema() } }
+    }
+  });
+  if (Buffer.byteLength(body) > 128 * 1024) {
+    throw new Error("Review exceeds the 128 KiB request budget. Split the PR or reduce context.");
+  }
+  return body;
+}
+async function generateReview(input2, report2, send = fetch) {
+  const model = encodeURIComponent(input2.model.replace(/^models\//, ""));
+  const result = await send(
+    `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
+    {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(18e4),
+      headers: { "content-type": "application/json", "x-goog-api-key": input2.key },
+      body: requestBody(input2)
+    }
+  );
+  if (!result.ok) {
+    throw new Error(`Gemini request failed (HTTP ${String(result.status)}). No retry.`);
+  }
+  const data = await result.json();
+  const usage = parseUsage(data);
+  if (usage) {
+    report2(usage);
+  }
+  const response = responseSchema.safeParse(data);
+  if (!response.success) {
+    throw new Error("Gemini returned no complete review. Check token limits or safety filters.");
+  }
+  const text2 = response.data.candidates[0].content.parts.filter((p) => !p.thought).map((p) => p.text).join("");
+  try {
+    JSON.parse(text2);
+    return parseReview(text2);
+  } catch {
+    throw new Error("Gemini output failed JSON or review schema validation. No review posted.");
+  }
+}
+
+// src/gh.ts
+function required2(name) {
+  const value = process.env[name];
+  if (!value) {
+    throw new Error(`${name} is not set`);
+  }
+  return value;
+}
+
+// src/generate-review.ts
+function report(usage) {
   const line = costLine(usage, {
     input: parseRate(process.env["INPUT_COST_PER_MILLION"], DEFAULT_RATES.input),
     cachedInput: parseRate(process.env["CACHED_INPUT_COST_PER_MILLION"], DEFAULT_RATES.cachedInput),
     output: parseRate(process.env["OUTPUT_COST_PER_MILLION"], DEFAULT_RATES.output)
   });
-  console.log(line);
+  process.stdout.write(`${line}
+`);
   const summary = process.env["GITHUB_STEP_SUMMARY"];
   if (summary) {
     appendFileSync(summary, `${line}
@@ -19814,7 +19941,21 @@ function main() {
   }
 }
 try {
-  main();
-} catch {
-  process.exitCode = 0;
+  const review = await generateReview(
+    {
+      key: required2("GEMINI_API_KEY"),
+      model: required2("GEMINI_MODEL"),
+      instructions: readFileSync(join(required2("ACTION_PATH"), "review-instructions.md"), "utf8"),
+      prompt: readFileSync(required2("PROMPT_FILE"), "utf8")
+    },
+    report
+  );
+  writeFileSync(required2("REVIEW_FILE"), JSON.stringify(review), { flag: "wx", mode: 384 });
+  process.stdout.write("Structured review validated.\n");
+} catch (error62) {
+  process.stderr.write(
+    `::error title=Review generation failed::${error62 instanceof Error ? error62.message : "Unknown error"}
+`
+  );
+  process.exitCode = 1;
 }

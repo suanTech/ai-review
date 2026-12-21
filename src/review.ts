@@ -21,7 +21,7 @@ const findingSchema = z
 		path: ['fix']
 	});
 
-const reviewSchema = z
+export const reviewSchema = z
 	.object({
 		confidence: z.number().int().min(1).max(5),
 		confidenceReason: text,

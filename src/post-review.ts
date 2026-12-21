@@ -1,4 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { validateOrRepair, outputSchema } from './repair.ts';
+import { reportUsage } from './usage.ts';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { buildPlan, parseDiffLines, parseExistingComments, parseReview } from './review.ts';
 import { gh, required, writeBodyBlock } from './gh.ts';
 
@@ -32,7 +34,23 @@ function main() {
 }
 
 try {
-	main();
+	if (process.argv[2] === '--schema') {
+		console.log(JSON.stringify(outputSchema()));
+	} else if (process.argv[2] === '--validate') {
+		const review = await validateOrRepair(process.env['GEMINI_RESPONSE'] ?? '', {
+			model: required('GEMINI_MODEL'),
+			key: required('GEMINI_API_KEY'),
+			onUsage(inputTokens, outputTokens) {
+				reportUsage(
+					{ requests: 1, toolCalls: 0, cachedTokens: 0, inputTokens, outputTokens },
+					'Repair'
+				);
+			}
+		});
+		writeFileSync(required('REVIEW_FILE'), JSON.stringify(review));
+	} else {
+		main();
+	}
 } catch (error) {
 	console.error(
 		`::error title=AI review not posted::${error instanceof Error ? error.message : String(error)}`

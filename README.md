@@ -8,7 +8,8 @@ It reads the pull request diff, asks Gemini (read-only tools) for findings, then
 - writes an "AI review" block into the pull request description with a confidence score, a tally, gaps, key points, an optional Mermaid diagram and a table of important files
 - skips anything already commented on, and skips pull requests from forks
 - skips pull requests whose code diff is over `max_diff_lines` (tests, fixtures, snapshots, lockfiles and generated files do not count), and says so in the description instead; the owner can override with `/review force`
-- reacts so progress is visible: 👀 when it starts, then 👍 (review posted), 😕 (failed) or 👎 (skipped: too large, fork or nothing to review). The reactions go on the triggering comment for `issue_comment` events and on the pull request otherwise, and the 👀 stays
+- submits a verdict (approve, request changes or comment) and shows it as a "Verdict" line in the description block
+- reacts so progress is visible: 👀 when it starts, then 👍 (approve), 🎉 (comment), 👎 (changes requested) or 😕 (failed). Skipped runs (too large, fork, nothing to review) add nothing. The reactions go on the triggering comment for `issue_comment` events and on the pull request otherwise, and the 👀 stays
 - writes a cost line to the job summary and the log: requests, tool calls, input tokens (cached and uncached), output tokens and an estimated USD cost
 
 ## Usage
@@ -48,6 +49,8 @@ For `issue_comment` triggers, check out `refs/pull/<number>/head` instead; the a
 | `max_comments`                  | no       | `8`                                                                 | Maximum inline comments.                                                                                        |
 | `pr_number`                     | no       | from the event                                                      | Pull request number.                                                                                            |
 | `max_diff_lines`                | no       | `1500`                                                              | Largest diff reviewed, in changed lines (added plus removed) after `exclude`. Larger pull requests are skipped. |
+| `request_changes_on`            | no       | `P1`                                                                | Lowest priority that makes the review request changes (`P1`, `P2` or `P3`).                                     |
+| `approve_min_confidence`        | no       | `4`                                                                 | Lowest confidence (1 to 5) at which a review with no findings and no gaps approves.                             |
 | `input_cost_per_million`        | no       | `3`                                                                 | USD per million uncached input tokens, for the cost estimate.                                                   |
 | `cached_input_cost_per_million` | no       | `0.30`                                                              | USD per million cached input tokens, for the cost estimate.                                                     |
 | `output_cost_per_million`       | no       | `15`                                                                | USD per million output tokens (candidates plus thoughts), for the cost estimate.                                |
@@ -61,6 +64,18 @@ The context file is where a repository describes its stack and what the reviewer
 Reactions are added with `gh api` and never fail the job: each step is `continue-on-error` and errors are swallowed. The final reaction runs even when earlier steps fail. The 👀 is kept so the history stays visible.
 
 Reactions on a comment (`POST /repos/{repo}/issues/comments/{id}/reactions`) and on a pull request (`POST /repos/{repo}/issues/{number}/reactions`) accept either `issues: write` or `pull-requests: write` per GitHub's REST docs, so the `pull-requests: write` the review already needs is enough and `issues: write` is not required. If a reaction does not appear, the step swallowed a permission error; check that the token has `pull-requests: write`.
+
+## Verdicts
+
+- Any finding at or above `request_changes_on` (default: any P1) gives `REQUEST_CHANGES`.
+- Otherwise, no findings, no reported gaps and confidence of at least `approve_min_confidence` (default 4) gives `APPROVE`.
+- Everything else (only lower-priority findings, low confidence or gaps) gives `COMMENT`.
+
+GitHub has no 💬 reaction, so a comment verdict adds 🎉 after the 👀. When a newer verdict is better than the bot's earlier `CHANGES_REQUESTED` review, that review is dismissed with "Superseded by a newer AI review on <sha>". Only reviews by `github-actions[bot]` are ever dismissed, never a human's.
+
+Approving requires Settings, Actions, General, Workflow permissions, "Allow GitHub Actions to create and approve pull requests". Without it, the approval is posted as a comment (the description still says "Verdict: Approve") and the log prints a notice naming the setting. It never fails the job.
+
+Verdicts only block merging when branch protection requires pull request reviews. Dismissing needs `pull-requests: write`.
 
 ## /review force
 

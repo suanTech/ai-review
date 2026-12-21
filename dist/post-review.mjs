@@ -5,7 +5,7 @@ var __export = (target, all) => {
 };
 
 // src/post-review.ts
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -19724,6 +19724,65 @@ function date4(params) {
   return _coercedDate(ZodDate, params);
 }
 
+// src/verdict.ts
+var BOT_LOGIN = "github-actions[bot]";
+var DEFAULT_APPROVE_MIN_CONFIDENCE = 4;
+var RANKED = ["P1", "P2", "P3"];
+function parseRequestChangesOn(value) {
+  const trimmed = value?.trim().toUpperCase();
+  return RANKED.find((priority) => priority === trimmed) ?? "P1";
+}
+function parseApproveMinConfidence(value) {
+  const parsed = Number(value?.trim() || Number.NaN);
+  return Number.isInteger(parsed) && parsed >= 1 && parsed <= 5 ? parsed : DEFAULT_APPROVE_MIN_CONFIDENCE;
+}
+function decideVerdict(review, options) {
+  const cutoff = RANKED.indexOf(options.requestChangesOn);
+  if (review.findings.some((f) => RANKED.indexOf(f.priority) <= cutoff)) {
+    return "REQUEST_CHANGES";
+  }
+  if (review.findings.length === 0 && (review.gaps?.length ?? 0) === 0 && review.confidence >= options.approveMinConfidence) {
+    return "APPROVE";
+  }
+  return "COMMENT";
+}
+function verdictLabel(verdict) {
+  switch (verdict) {
+    case "APPROVE":
+      return "Approve";
+    case "REQUEST_CHANGES":
+      return "Changes requested";
+    case "COMMENT":
+      return "Comment";
+  }
+}
+function isApprovalDenied(message) {
+  return /not permitted to approve|HTTP 422/i.test(message);
+}
+function staleReviewIds(reviews, verdict, botLogin = BOT_LOGIN) {
+  if (verdict === "REQUEST_CHANGES") {
+    return [];
+  }
+  return reviews.filter(
+    (r) => r.state === "CHANGES_REQUESTED" && r.user?.login === botLogin && r.user.type === "Bot"
+  ).map((r) => r.id);
+}
+function postWithFallback(post, payload) {
+  try {
+    post(payload);
+    return { downgraded: false };
+  } catch (error62) {
+    const message = error62 instanceof Error ? error62.message : String(error62);
+    if (payload.event !== "APPROVE" || !isApprovalDenied(message)) {
+      throw error62;
+    }
+    if (payload.comments.length > 0) {
+      post({ ...payload, event: "COMMENT", body: "" });
+    }
+    return { downgraded: true };
+  }
+}
+
 // src/review.ts
 var text = external_exports.string().trim().min(1);
 var PRIORITIES = ["P1", "P2", "P3"];
@@ -19991,6 +20050,11 @@ function confidenceSection(review, tally) {
 function buildBlock(review, loose, options) {
   const { omitted, hasFindings, tally = "" } = options;
   const parts = [confidenceSection(review, tally)];
+  if (options.verdict) {
+    parts[0] = `**Verdict: ${verdictLabel(options.verdict)}**
+
+${parts[0] ?? ""}`;
+  }
   const points = review.keyPoints.slice(0, MAX_KEY_POINTS).map((p) => `- ${cell(p)}`);
   parts.push(["**Key points**", "", ...points].join("\n"));
   if (review.diagram) {
@@ -20039,7 +20103,11 @@ ${block}
 `;
 }
 function buildPlan(review, diffLines, context) {
-  const { headSha, existing, maxComments = MAX_COMMENTS } = context;
+  const { headSha, existing, maxComments = MAX_COMMENTS, verdictOptions } = context;
+  const verdict = decideVerdict(
+    review,
+    verdictOptions ?? { requestChangesOn: "P1", approveMinConfidence: 4 }
+  );
   const fresh = dropExisting(review.findings, existing).map(sanitiseFinding);
   const { kept, omitted } = capFindings(fresh, maxComments);
   const rejected = kept.filter(breaksVoice);
@@ -20048,16 +20116,19 @@ function buildPlan(review, diffLines, context) {
     diffLines
   );
   loose.push(...rejected);
+  const hasInline = inline.length > 0;
   return {
+    verdict,
     block: buildBlock(review, loose, {
+      verdict,
       omitted,
       hasFindings: fresh.length > 0 || existing.length > 0,
       tally: tallyOf(kept)
     }),
-    review: inline.length > 0 ? {
+    review: hasInline || verdict !== "COMMENT" ? {
       commit_id: headSha,
-      event: "COMMENT",
-      body: "",
+      event: verdict,
+      body: verdict === "COMMENT" ? "" : `AI review: ${verdictLabel(verdict)}. Details are in the pull request description.`,
       comments: inline.map((f) => toInlineComment(f, diffLines))
     } : null
   };
@@ -20091,6 +20162,37 @@ function writeBodyBlock(prPath, block) {
 }
 
 // src/post-review.ts
+function dismissStale(prPath, verdict, sha) {
+  const reviews = JSON.parse(
+    gh(["api", "--paginate", "--slurp", `${prPath}/reviews`])
+  );
+  for (const id of staleReviewIds(reviews.flat(), verdict)) {
+    try {
+      gh(
+        ["api", "--method", "PUT", `${prPath}/reviews/${String(id)}/dismissals`, "--input", "-"],
+        JSON.stringify({ message: `Superseded by a newer AI review on ${sha}` })
+      );
+    } catch (error62) {
+      console.log(
+        `::warning title=Stale review not dismissed::${error62 instanceof Error ? error62.message : String(error62)}`
+      );
+    }
+  }
+}
+function postReview(prPath, payload) {
+  if (!payload) {
+    return;
+  }
+  const { downgraded } = postWithFallback(
+    (body) => gh(["api", "--method", "POST", `${prPath}/reviews`, "--input", "-"], JSON.stringify(body)),
+    payload
+  );
+  if (downgraded) {
+    console.log(
+      '::notice title=Approval not permitted::GitHub Actions cannot approve pull requests here, so the review was posted as a comment. Enable Settings, Actions, General, Workflow permissions, "Allow GitHub Actions to create and approve pull requests".'
+    );
+  }
+}
 function main() {
   const reviewFile = required2("REVIEW_FILE");
   const diffFile = required2("DIFF_FILE");
@@ -20103,18 +20205,26 @@ function main() {
   const plan = buildPlan(review, parseDiffLines(readFileSync(diffFile, "utf8")), {
     headSha,
     existing: parseExistingComments(readFileSync(existingFile, "utf8")),
+    verdictOptions: {
+      requestChangesOn: parseRequestChangesOn(process.env["REQUEST_CHANGES_ON"]),
+      approveMinConfidence: parseApproveMinConfidence(process.env["APPROVE_MIN_CONFIDENCE"])
+    },
     ...Number.isInteger(maxComments) && maxComments > 0 ? { maxComments } : {}
   });
   const prPath = `repos/${repo}/pulls/${prNumber}`;
-  if (plan.review) {
-    gh(
-      ["api", "--method", "POST", `${prPath}/reviews`, "--input", "-"],
-      JSON.stringify(plan.review)
+  postReview(prPath, plan.review);
+  writeBodyBlock(prPath, plan.block);
+  appendFileSync(required2("GITHUB_OUTPUT"), `verdict=${plan.verdict}
+`);
+  try {
+    dismissStale(prPath, plan.verdict, headSha);
+  } catch (error62) {
+    console.log(
+      `::warning title=Stale reviews not checked::${error62 instanceof Error ? error62.message : String(error62)}`
     );
   }
-  writeBodyBlock(prPath, plan.block);
   console.log(
-    `Posted ${String(plan.review?.comments.length ?? 0)} inline comment(s) and updated the PR description on ${repo}#${prNumber}`
+    `Posted a ${plan.verdict} review with ${String(plan.review?.comments.length ?? 0)} inline comment(s) and updated the PR description on ${repo}#${prNumber}`
   );
 }
 try {

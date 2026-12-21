@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { decideVerdict, verdictLabel, type Verdict } from './verdict.ts';
 
 const text = z.string().trim().min(1);
 
@@ -322,7 +323,7 @@ function looseFix(finding: Finding) {
 	return replacement ? `Replace with \`${replacement}\`.` : '';
 }
 
-type BlockOptions = { omitted: number; hasFindings: boolean; tally?: string };
+type BlockOptions = { omitted: number; hasFindings: boolean; tally?: string; verdict?: Verdict };
 
 function confidenceSection(review: Review, tally: string) {
 	const lines = [`**Confidence: ${String(review.confidence)}/5**`, review.confidenceReason];
@@ -338,6 +339,9 @@ function confidenceSection(review: Review, tally: string) {
 export function buildBlock(review: Review, loose: Finding[], options: BlockOptions) {
 	const { omitted, hasFindings, tally = '' } = options;
 	const parts = [confidenceSection(review, tally)];
+	if (options.verdict) {
+		parts[0] = `**Verdict: ${verdictLabel(options.verdict)}**\n\n${parts[0] ?? ''}`;
+	}
 	const points = review.keyPoints.slice(0, MAX_KEY_POINTS).map((p) => `- ${cell(p)}`);
 	parts.push(['**Key points**', '', ...points].join('\n'));
 	if (review.diagram) {
@@ -386,9 +390,18 @@ export function replaceBlock(body: string, block: string) {
 export function buildPlan(
 	review: Review,
 	diffLines: DiffLines,
-	context: { headSha: string; existing: ExistingComment[]; maxComments?: number }
+	context: {
+		headSha: string;
+		existing: ExistingComment[];
+		maxComments?: number;
+		verdictOptions?: Parameters<typeof decideVerdict>[1];
+	}
 ) {
-	const { headSha, existing, maxComments = MAX_COMMENTS } = context;
+	const { headSha, existing, maxComments = MAX_COMMENTS, verdictOptions } = context;
+	const verdict = decideVerdict(
+		review,
+		verdictOptions ?? { requestChangesOn: 'P1', approveMinConfidence: 4 }
+	);
 	const fresh = dropExisting(review.findings, existing).map(sanitiseFinding);
 	const { kept, omitted } = capFindings(fresh, maxComments);
 	const rejected = kept.filter(breaksVoice);
@@ -397,18 +410,24 @@ export function buildPlan(
 		diffLines
 	);
 	loose.push(...rejected);
+	const hasInline = inline.length > 0;
 	return {
+		verdict,
 		block: buildBlock(review, loose, {
+			verdict,
 			omitted,
 			hasFindings: fresh.length > 0 || existing.length > 0,
 			tally: tallyOf(kept)
 		}),
 		review:
-			inline.length > 0
+			hasInline || verdict !== 'COMMENT'
 				? {
 						commit_id: headSha,
-						event: 'COMMENT' as const,
-						body: '',
+						event: verdict,
+						body:
+							verdict === 'COMMENT'
+								? ''
+								: `AI review: ${verdictLabel(verdict)}. Details are in the pull request description.`,
 						comments: inline.map((f) => toInlineComment(f, diffLines))
 					}
 				: null

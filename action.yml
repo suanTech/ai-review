@@ -54,6 +54,14 @@ inputs:
       **/dist/**
       **/*.lock
       **/pnpm-lock.yaml
+  request_changes_on:
+    description: Lowest priority that makes the review request changes (P1, P2 or P3). P1 means only P1 findings do.
+    required: false
+    default: P1
+  approve_min_confidence:
+    description: Lowest confidence (1 to 5) at which a review with no findings and no gaps approves.
+    required: false
+    default: '4'
   input_cost_per_million:
     description: USD per million uncached input tokens, used for the cost estimate.
     required: false
@@ -277,6 +285,8 @@ runs:
         PR_NUMBER: ${{ steps.pr.outputs.number }}
         HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         MAX_COMMENTS: ${{ inputs.max_comments }}
+        REQUEST_CHANGES_ON: ${{ inputs.request_changes_on }}
+        APPROVE_MIN_CONFIDENCE: ${{ inputs.approve_min_confidence }}
         REVIEW_FILE: .review/review.json
         DIFF_FILE: .review/pr.diff
         EXISTING_FILE: .review/existing.jsonl
@@ -296,14 +306,21 @@ runs:
         NOTHING_TO_REVIEW: ${{ steps.prep.outputs.skip }}
         TOO_LARGE: ${{ steps.gate.outputs.too_large }}
         POST_OUTCOME: ${{ steps.post.outcome }}
+        VERDICT: ${{ steps.post.outputs.verdict }}
       run: |
+        content=
         if [ "$FORK" = true ] || [ "$NOTHING_TO_REVIEW" = true ] || [ "$TOO_LARGE" = true ]; then
-          content=-1
-        elif [ "$POST_OUTCOME" = success ]; then
-          content=+1
-        else
+          content=
+        elif [ "$POST_OUTCOME" != success ]; then
           content=confused
+        elif [ "$VERDICT" = APPROVE ]; then
+          content=+1
+        elif [ "$VERDICT" = REQUEST_CHANGES ]; then
+          content=-1
+        else
+          content=hooray
         fi
+        [ -n "$content" ] || exit 0
         if [ "$EVENT_NAME" = issue_comment ] && [ -n "$COMMENT_ID" ]; then
           target="issues/comments/${COMMENT_ID}"
         else

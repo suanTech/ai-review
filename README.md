@@ -2,7 +2,7 @@
 
 AI pull request review with Gemini, packaged as a composite GitHub Action.
 
-It reads the pull request diff, asks Gemini (read-only tools) for findings, then:
+It reads the pull request diff, asks Gemini once for findings, then:
 
 - posts inline comments labelled with a priority (P1, P2, P3) and a category (Bug, Security, Data, Test, Performance, Maintainability), with one-click suggestion blocks where the fix is local
 - writes an "AI review" block into the pull request description with a confidence score, a tally, gaps, key points, an optional Mermaid diagram and a table of important files
@@ -10,7 +10,7 @@ It reads the pull request diff, asks Gemini (read-only tools) for findings, then
 - skips pull requests whose code diff is over `max_diff_lines` (tests, fixtures, snapshots, lockfiles and generated files do not count), and says so in the description instead; the owner can override with `/review force`
 - submits a verdict (approve, request changes or comment) and shows it as a "Verdict" line in the description block
 - reacts so progress is visible: 👀 when it starts, then 👍 (approve), 🎉 (comment), 👎 (changes requested) or 😕 (failed). Skipped runs (too large, fork, nothing to review) add nothing. The reactions go on the triggering comment for `issue_comment` events and on the pull request otherwise, and the 👀 stays
-- writes a cost line to the job summary and the log: requests, tool calls, input tokens (cached and uncached), output tokens and an estimated USD cost
+- writes a cost line to the job summary and the log: input tokens (cached and uncached), output tokens and an estimated USD cost
 
 ## Usage
 
@@ -42,6 +42,7 @@ For `issue_comment` triggers, check out `refs/pull/<number>/head` instead; the a
 | ------------------------------- | -------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
 | `gemini_api_key`                | yes      |                                                                     | Gemini API key from Google AI Studio.                                                                           |
 | `github_token`                  | yes      |                                                                     | Pass `${{ github.token }}`. Needs `pull-requests: write`, which also covers the reactions.                      |
+| `dry_run`                       | no       | `false`                                                             | Generate and validate only. No GitHub writes. Gemini usage is still billed.                                     |
 | `model`                         | no       | `gemini-4-neon`                                                     | Gemini model name.                                                                                              |
 | `context_path`                  | no       | `.github/review-context.md`                                         | Optional file in the caller repo, appended to the generic prompt.                                               |
 | `exclude`                       | no       | lockfiles, `build/**`, `dist/**`, `drizzle/meta/**`                 | Newline-separated globs left out of the review.                                                                 |
@@ -83,11 +84,9 @@ On an `issue_comment` event, a comment whose trimmed body is exactly `/review fo
 
 ## Keeping reviews cheap
 
-The full diff goes into the prompt, so the model does not have to fetch it (a diff over about 80 KB is left in `.review/pr.diff` for it to read instead, because the prompt is passed as a single command-line argument). The model only has `read_file`, is told to read just the files the diff touches and the files those import directly, and has at most 8 turns. Diffs over `max_diff_lines` are not sent to Gemini at all. The cost estimate is only as good as the rates, so set the three `*_cost_per_million` inputs to match your model's pricing.
+Gemini receives one request with eight lines of context per diff hunk, existing inline comments and optional project context. The model cannot browse files. The serialized request is capped at 128 KiB, even with `/review force`. Gemini 4 Neon uses low thinking effort. Output is capped at 8,192 tokens including thinking. A blocked, truncated or invalid response stops the run without a retry or a verdict.
 
-## One-time setting
-
-This repository is private. For other private repositories to use it, enable access under Settings, Actions, General, Access, "Accessible from repositories owned by the user".
+The estimate uses Gemini usage metadata, including cached and thinking tokens. Set the three `*_cost_per_million` inputs to match your pricing.
 
 ## Development
 
@@ -96,4 +95,4 @@ pnpm install
 pnpm check
 ```
 
-`pnpm check` runs typecheck, lint, tests and verifies that `dist/post-review.mjs` is up to date. After changing `src/`, run `pnpm build` and commit `dist/`. The action runs the bundle directly, so there is no install step at runtime.
+`pnpm check` runs typecheck, lint, tests and verifies that the bundles in `dist/` are up to date. After changing `src/`, run `pnpm build` and commit `dist/`. The action runs the bundle directly, so there is no install step at runtime.

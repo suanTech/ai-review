@@ -9,6 +9,10 @@ inputs:
   github_token:
     description: Token used to read the pull request and post the review. Pass github.token.
     required: true
+  dry_run:
+    description: Validate the generated review without posting reactions, reviews or PR updates.
+    required: false
+    default: 'false'
   model:
     description: Gemini model name.
     required: false
@@ -26,8 +30,11 @@ inputs:
       **/yarn.lock
       **/bun.lock
       **/bun.lockb
-      build/**
-      dist/**
+      **/node_modules/**
+      **/build/**
+      **/dist/**
+      **/.svelte-kit/**
+      **/coverage/**
       drizzle/meta/**
   max_comments:
     description: Maximum number of inline comments.
@@ -79,6 +86,7 @@ runs:
   using: composite
   steps:
     - name: React with eyes
+      if: inputs.dry_run != 'true'
       continue-on-error: true
       shell: bash
       env:
@@ -132,85 +140,35 @@ runs:
         EXCLUDE: ${{ inputs.exclude }}
         CONTEXT_PATH: ${{ inputs.context_path }}
         MAX_COMMENTS: ${{ inputs.max_comments }}
-        ACTION_PATH: ${{ github.action_path }}
       run: |
         set -euo pipefail
-        mkdir -p .review
-        excluded=()
+        work=$(mktemp -d "$RUNNER_TEMP/ai-review.XXXXXXXX")
+        echo "dir=$work" >> "$GITHUB_OUTPUT"
         excludes=()
-        : > .review/ignore
         while IFS= read -r glob; do
           glob="${glob%$'\r'}"
-          [ -z "$glob" ] && continue
-          excluded+=(":(glob)$glob")
-          excludes+=(":(exclude,glob)$glob")
-          echo "$glob" >> .review/ignore
+          if [ -n "$glob" ]; then
+            excludes+=(":(exclude,glob)$glob")
+          fi
         done <<< "$EXCLUDE"
-
-        gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" \
-          --jq '.[] | select(.line != null) | {path, line, body}' > .review/existing.jsonl
-
-        git diff "$BASE_SHA...$HEAD_SHA" -- . "${excludes[@]}" > .review/pr.diff
-        changed=$(git diff --name-status "$BASE_SHA...$HEAD_SHA" -- . "${excludes[@]}")
-        skipped=$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- "${excluded[@]}")
-
-        if [ ! -s .review/pr.diff ]; then
-          echo "Nothing to review after exclusions."
+        git diff --no-ext-diff --no-textconv --unified=8 "$BASE_SHA...$HEAD_SHA" -- . "${excludes[@]}" > "$work/pr.diff"
+        if [ ! -s "$work/pr.diff" ]; then
           echo "skip=true" >> "$GITHUB_OUTPUT"
           exit 0
         fi
-
+        gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/comments" \
+          --jq '.[] | select(.line != null) | {path, line, body}' > "$work/existing.jsonl"
         {
-          echo "You are reviewing pull request #${PR_NUMBER} in ${GITHUB_REPOSITORY} at commit ${HEAD_SHA}."
-          echo
-          echo "The repository is checked out at that commit. Only comment on lines that are in the diff."
-          echo
-          echo "Changed files:"
-          echo "$changed"
-          if [ -n "$skipped" ]; then
-            echo
-            echo "Also changed but left out on purpose (do not review): $(echo "$skipped" | tr '\n' ' ')"
+          echo "Review pull request #${PR_NUMBER} in ${GITHUB_REPOSITORY}. Report at most ${MAX_COMMENTS} findings."
+          if [ -n "$CONTEXT_PATH" ] && git cat-file -e "$HEAD_SHA:$CONTEXT_PATH" 2>/dev/null; then
+            echo "Repository context:"
+            git show "$HEAD_SHA:$CONTEXT_PATH"
           fi
-          echo
-          echo "Report at most ${MAX_COMMENTS} findings."
-          echo
-          # WHY: gemini-cli receives the prompt as one argument, which Linux caps at 128 KiB.
-          if [ "$(wc -c < .review/pr.diff)" -le 80000 ]; then
-            echo "The full diff against the base branch:"
-            echo
-            echo "<diff>"
-            cat .review/pr.diff
-            echo "</diff>"
-          else
-            echo "The diff is too long to include here. Read it from .review/pr.diff with read_file, in chunks with start_line/end_line."
-          fi
-          echo
-          echo "Comments already on this pull request. Do not repeat or rephrase anything already raised here:"
-          if [ -s .review/existing.jsonl ]; then
-            jq -r '"- \(.path):\(.line // "?"): \(.body)"' .review/existing.jsonl
-          else
-            echo "(none)"
-          fi
-          echo
-          echo "---"
-          echo
-          cat "$ACTION_PATH/review-instructions.md"
-          if [ -f "$CONTEXT_PATH" ]; then
-            echo
-            echo "---"
-            echo
-            echo "# Repository context"
-            echo
-            cat "$CONTEXT_PATH"
-          fi
-        } > .review/prompt.md
-
-        delim="PROMPT_$(openssl rand -hex 8)"
-        {
-          echo "prompt<<$delim"
-          cat .review/prompt.md
-          echo "$delim"
-        } >> "$GITHUB_OUTPUT"
+          echo "Existing comments (avoid duplicate findings):"
+          cat "$work/existing.jsonl"
+          echo "Diff:"
+          cat "$work/pr.diff"
+        } > "$work/prompt.md"
 
     - name: Check diff size
       id: gate
@@ -219,8 +177,9 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github_token }}
         PR_NUMBER: ${{ steps.pr.outputs.number }}
-        DIFF_FILE: .review/pr.diff
+        DIFF_FILE: ${{ steps.prep.outputs.dir }}/pr.diff
         MAX_DIFF_LINES: ${{ inputs.max_diff_lines }}
+        DRY_RUN: ${{ inputs.dry_run }}
         COUNT_EXCLUDE: ${{ inputs.count_exclude }}
         EVENT_NAME: ${{ github.event_name }}
         COMMENT_BODY: ${{ github.event.comment.body }}
@@ -229,56 +188,23 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: node "$ACTION_PATH/dist/gate-diff.mjs"
 
-    - name: Run Gemini review
-      id: gemini
+    - name: Generate and validate one structured review
       if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
-      uses: google-github-actions/run-gemini-cli@v0
-      env:
-        GEMINI_CLI_TRUST_WORKSPACE: 'true'
-      with:
-        gemini_api_key: ${{ inputs.gemini_api_key }}
-        gemini_model: ${{ inputs.model }}
-        gemini_cli_version: 0.74.0
-        upload_artifacts: true
-        workflow_name: ai-review
-        prompt: ${{ steps.prep.outputs.prompt }}
-        settings: |-
-          {
-            "model": {
-              "maxSessionTurns": 8
-            },
-            "context": {
-              "fileFiltering": {
-                "customIgnoreFilePaths": [".review/ignore"]
-              }
-            },
-            "tools": {
-              "core": ["read_file"]
-            }
-          }
-
-    - name: Report review cost
-      if: ${{ !cancelled() && steps.gemini.outcome != 'skipped' }}
-      continue-on-error: true
       shell: bash
       env:
-        STATS_FILE: gemini-artifacts/stdout.log
+        ACTION_PATH: ${{ github.action_path }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        GEMINI_MODEL: ${{ inputs.model }}
+        PROMPT_FILE: ${{ steps.prep.outputs.dir }}/prompt.md
+        REVIEW_FILE: ${{ steps.prep.outputs.dir }}/review.json
         INPUT_COST_PER_MILLION: ${{ inputs.input_cost_per_million }}
         CACHED_INPUT_COST_PER_MILLION: ${{ inputs.cached_input_cost_per_million }}
         OUTPUT_COST_PER_MILLION: ${{ inputs.output_cost_per_million }}
-        ACTION_PATH: ${{ github.action_path }}
-      run: node "$ACTION_PATH/dist/report-cost.mjs" || true
-
-    - name: Save review output
-      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
-      shell: bash
-      env:
-        GEMINI_RESPONSE: ${{ steps.gemini.outputs.summary }}
-      run: printf '%s' "$GEMINI_RESPONSE" > .review/review.json
+      run: node "$ACTION_PATH/dist/generate-review.mjs"
 
     - name: Post review
       id: post
-      if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
+      if: inputs.dry_run != 'true' && steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github_token }}
@@ -287,14 +213,14 @@ runs:
         MAX_COMMENTS: ${{ inputs.max_comments }}
         REQUEST_CHANGES_ON: ${{ inputs.request_changes_on }}
         APPROVE_MIN_CONFIDENCE: ${{ inputs.approve_min_confidence }}
-        REVIEW_FILE: .review/review.json
-        DIFF_FILE: .review/pr.diff
-        EXISTING_FILE: .review/existing.jsonl
+        REVIEW_FILE: ${{ steps.prep.outputs.dir }}/review.json
+        DIFF_FILE: ${{ steps.prep.outputs.dir }}/pr.diff
+        EXISTING_FILE: ${{ steps.prep.outputs.dir }}/existing.jsonl
         ACTION_PATH: ${{ github.action_path }}
       run: node "$ACTION_PATH/dist/post-review.mjs"
 
     - name: React with the outcome
-      if: always()
+      if: always() && inputs.dry_run != 'true'
       continue-on-error: true
       shell: bash
       env:

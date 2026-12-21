@@ -158,6 +158,7 @@ runs:
           echo "---"
           echo
           cat "$ACTION_PATH/review-instructions.md"
+          node "$ACTION_PATH/dist/post-review.mjs" --schema
           if [ -f "$CONTEXT_PATH" ]; then
             echo
             echo "---"
@@ -227,12 +228,19 @@ runs:
         ACTION_PATH: ${{ github.action_path }}
       run: node "$ACTION_PATH/dist/report-cost.mjs" || true
 
-    - name: Save review output
+    - name: Validate review and repair invalid JSON once
       if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
       shell: bash
       env:
         GEMINI_RESPONSE: ${{ steps.gemini.outputs.summary }}
-      run: printf '%s' "$GEMINI_RESPONSE" > .review/review.json
+        GEMINI_MODEL: ${{ inputs.model }}
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        REVIEW_FILE: .review/review.json
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_COST_PER_MILLION: ${{ inputs.input_cost_per_million }}
+        CACHED_INPUT_COST_PER_MILLION: ${{ inputs.cached_input_cost_per_million }}
+        OUTPUT_COST_PER_MILLION: ${{ inputs.output_cost_per_million }}
+      run: node "$ACTION_PATH/dist/post-review.mjs" --validate
 
     - name: Post review
       if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'

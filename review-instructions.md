@@ -64,11 +64,7 @@ These fields go into the pull request description, not into the inline comments.
 
 ## Output
 
-Reply with ONLY one JSON object, with no text before or after it and no code fence, in exactly this shape:
-
-```
-{"confidence": number, "confidenceReason": string, "gaps": [string] (optional), "keyPoints": [string], "diagram": string (optional), "files": [{"path": string, "change": string}], "findings": [{"path": string, "line": number, "startLine": number (optional), "priority": "P1" | "P2" | "P3", "category": "Bug" | "Security" | "Data" | "Test" | "Performance" | "Maintainability", "body": string, "suggestion": string (optional), "fixText": string (optional)}]}
-```
+Return one JSON object matching the schema below. Use literal values only. Never include JavaScript expressions, method calls, comments, or Markdown fences.
 
 - `path` is the file path as it appears in the diff (the new path).
 - `line` is the line number in the new version of the file. It must be an added or context line shown in the diff, otherwise the finding cannot be attached.

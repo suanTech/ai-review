@@ -56,9 +56,9 @@ The context file is where a repository describes its stack and what the reviewer
 
 The full diff goes into the prompt, so the model does not have to fetch it (a diff over about 80 KB is left in `.review/pr.diff` for it to read instead, because the prompt is passed as a single command-line argument). The model only has `read_file`, is told to read just the files the diff touches and the files those import directly, and has at most 8 turns. Diffs over `max_diff_lines` are not sent to Gemini at all. The cost estimate is only as good as the rates, so set the three `*_cost_per_million` inputs to match your model's pricing.
 
-## One-time setting
+## Invalid output
 
-This repository is private. For other private repositories to use it, enable access under Settings, Actions, General, Access, "Accessible from repositories owned by the user".
+The prompt includes the JSON schema generated from the review validator. If a nonempty response fails validation, the action sends only that response to Gemini for one schema-constrained repair. A valid response costs no extra request. An invalid repair stops before GitHub receives any review updates.
 
 ## Development
 

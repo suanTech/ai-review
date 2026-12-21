@@ -5,7 +5,7 @@ var __export = (target, all) => {
 };
 
 // src/report-cost.ts
-import { appendFileSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
@@ -19791,6 +19791,26 @@ function costLine(usage, rates) {
   ].join(", ");
 }
 
+// src/usage.ts
+import { appendFileSync } from "node:fs";
+function reportUsage(usage, label = "") {
+  const line = (label ? `${label} \u2014 ` : "") + costLine(usage, {
+    input: parseRate(process.env["INPUT_COST_PER_MILLION"], DEFAULT_RATES.input),
+    cachedInput: parseRate(
+      process.env["CACHED_INPUT_COST_PER_MILLION"],
+      DEFAULT_RATES.cachedInput
+    ),
+    output: parseRate(process.env["OUTPUT_COST_PER_MILLION"], DEFAULT_RATES.output)
+  });
+  process.stdout.write(`${line}
+`);
+  const summary = process.env["GITHUB_STEP_SUMMARY"];
+  if (summary) {
+    appendFileSync(summary, `${line}
+`);
+  }
+}
+
 // src/report-cost.ts
 function main() {
   const statsFile = process.env["STATS_FILE"];
@@ -19801,17 +19821,7 @@ function main() {
   if (!usage) {
     return;
   }
-  const line = costLine(usage, {
-    input: parseRate(process.env["INPUT_COST_PER_MILLION"], DEFAULT_RATES.input),
-    cachedInput: parseRate(process.env["CACHED_INPUT_COST_PER_MILLION"], DEFAULT_RATES.cachedInput),
-    output: parseRate(process.env["OUTPUT_COST_PER_MILLION"], DEFAULT_RATES.output)
-  });
-  console.log(line);
-  const summary = process.env["GITHUB_STEP_SUMMARY"];
-  if (summary) {
-    appendFileSync(summary, `${line}
-`);
-  }
+  reportUsage(usage);
 }
 try {
   main();

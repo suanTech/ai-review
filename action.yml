@@ -38,9 +38,22 @@ inputs:
     required: false
     default: ''
   max_diff_lines:
-    description: Largest diff to review, in changed lines (added plus removed) after exclusions. Larger pull requests are skipped with a note in the description.
+    description: Largest diff to review, in changed lines (added plus removed) after exclusions and count_exclude. Larger pull requests are skipped with a note in the description.
     required: false
     default: '1500'
+  count_exclude:
+    description: Newline-separated globs for files left out of the max_diff_lines count but still reviewed.
+    required: false
+    default: |
+      **/*.spec.*
+      **/*.test.*
+      **/__tests__/**
+      **/fixtures/**
+      **/*.snap
+      **/drizzle/meta/**
+      **/dist/**
+      **/*.lock
+      **/pnpm-lock.yaml
   input_cost_per_million:
     description: USD per million uncached input tokens, used for the cost estimate.
     required: false
@@ -57,6 +70,22 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: React with eyes
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMENT_ID: ${{ github.event.comment.id }}
+        PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+      run: |
+        if [ "$EVENT_NAME" = issue_comment ] && [ -n "$COMMENT_ID" ]; then
+          target="issues/comments/${COMMENT_ID}"
+        else
+          target="issues/${PR_NUMBER}"
+        fi
+        gh api --method POST "repos/${GITHUB_REPOSITORY}/${target}/reactions" -f content=eyes > /dev/null || true
+
     - name: Resolve pull request
       id: pr
       shell: bash
@@ -184,6 +213,11 @@ runs:
         PR_NUMBER: ${{ steps.pr.outputs.number }}
         DIFF_FILE: .review/pr.diff
         MAX_DIFF_LINES: ${{ inputs.max_diff_lines }}
+        COUNT_EXCLUDE: ${{ inputs.count_exclude }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMENT_BODY: ${{ github.event.comment.body }}
+        COMMENT_USER: ${{ github.event.comment.user.login }}
+        REPO_OWNER: ${{ github.repository_owner }}
         ACTION_PATH: ${{ github.action_path }}
       run: node "$ACTION_PATH/dist/gate-diff.mjs"
 
@@ -235,6 +269,7 @@ runs:
       run: printf '%s' "$GEMINI_RESPONSE" > .review/review.json
 
     - name: Post review
+      id: post
       if: steps.pr.outputs.fork != 'true' && steps.prep.outputs.skip != 'true' && steps.gate.outputs.too_large != 'true'
       shell: bash
       env:
@@ -247,3 +282,31 @@ runs:
         EXISTING_FILE: .review/existing.jsonl
         ACTION_PATH: ${{ github.action_path }}
       run: node "$ACTION_PATH/dist/post-review.mjs"
+
+    - name: React with the outcome
+      if: always()
+      continue-on-error: true
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        EVENT_NAME: ${{ github.event_name }}
+        COMMENT_ID: ${{ github.event.comment.id }}
+        PR_NUMBER: ${{ inputs.pr_number || github.event.pull_request.number || github.event.issue.number }}
+        FORK: ${{ steps.pr.outputs.fork }}
+        NOTHING_TO_REVIEW: ${{ steps.prep.outputs.skip }}
+        TOO_LARGE: ${{ steps.gate.outputs.too_large }}
+        POST_OUTCOME: ${{ steps.post.outcome }}
+      run: |
+        if [ "$FORK" = true ] || [ "$NOTHING_TO_REVIEW" = true ] || [ "$TOO_LARGE" = true ]; then
+          content=-1
+        elif [ "$POST_OUTCOME" = success ]; then
+          content=+1
+        else
+          content=confused
+        fi
+        if [ "$EVENT_NAME" = issue_comment ] && [ -n "$COMMENT_ID" ]; then
+          target="issues/comments/${COMMENT_ID}"
+        else
+          target="issues/${PR_NUMBER}"
+        fi
+        gh api --method POST "repos/${GITHUB_REPOSITORY}/${target}/reactions" -f content="$content" > /dev/null || true

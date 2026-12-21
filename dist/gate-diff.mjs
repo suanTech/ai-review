@@ -7,6 +7,9 @@ var __export = (target, all) => {
 // src/gate-diff.ts
 import { appendFileSync, readFileSync } from "node:fs";
 
+// src/diff-size.ts
+import { posix } from "node:path";
+
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v4/classic/external.js
 var external_exports = {};
 __export(external_exports, {
@@ -19796,19 +19799,43 @@ function countChangedLines(diff) {
   }
   return count;
 }
+function parseGlobs(value) {
+  return (value ?? "").split("\n").map((glob) => glob.trim()).filter((glob) => glob !== "");
+}
+function dropExcludedFiles(diff, globs) {
+  if (globs.length === 0) {
+    return diff;
+  }
+  const sections = diff.split(/^(?=diff --git )/m);
+  return sections.filter((section) => {
+    const path = /^diff --git a\/.+ b\/(.+)$/m.exec(section)?.[1];
+    return path === void 0 || !globs.some((glob) => posix.matchesGlob(path, glob));
+  }).join("");
+}
 function parseMaxDiffLines(value) {
   const parsed = Number(value?.trim() || Number.NaN);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : DEFAULT_MAX_DIFF_LINES;
 }
-function checkDiffSize(diff, maxLines) {
-  const lines = countChangedLines(diff);
-  return { lines, maxLines, tooLarge: lines > maxLines };
+function checkDiffSize(diff, maxLines, countExclude = []) {
+  const total = countChangedLines(diff);
+  const lines = countChangedLines(dropExcludedFiles(diff, countExclude));
+  return { lines, total, maxLines, tooLarge: lines > maxLines };
 }
 var formatCount = (value) => value.toLocaleString("en-US");
-function tooLargeBlock(lines, maxLines) {
+function tooLargeBlock(lines, total, maxLines) {
   return wrapBlock(
-    `Skipped: this pull request is too large for AI review. It changes ${formatCount(lines)} lines and the limit is ${formatCount(maxLines)}. Split it into smaller pull requests to get a review.`
+    `Skipped: this pull request is too large for AI review. It changes ${formatCount(lines)} lines of code (${formatCount(total)} in total, including tests, fixtures and generated files) and the limit is ${formatCount(maxLines)}. Split it into smaller pull requests to get a review, or ask the repository owner to comment \`/review force\`.`
   );
+}
+
+// src/force.ts
+var FORCE_COMMAND = "/review force";
+var WRITE_PERMISSIONS = /* @__PURE__ */ new Set(["admin", "maintain", "write"]);
+function isForceComment(eventName, body) {
+  return eventName === "issue_comment" && body?.trim() === FORCE_COMMAND;
+}
+function canForce(commenter, repoOwner, permission) {
+  return commenter.toLowerCase() === repoOwner.toLowerCase() || permission !== void 0 && WRITE_PERMISSIONS.has(permission);
 }
 
 // src/gh.ts
@@ -19839,23 +19866,51 @@ function writeBodyBlock(prPath, block) {
 }
 
 // src/gate-diff.ts
+function forceAllowed() {
+  if (!isForceComment(process.env["EVENT_NAME"], process.env["COMMENT_BODY"])) {
+    return false;
+  }
+  const commenter = required2("COMMENT_USER");
+  const repo = required2("GITHUB_REPOSITORY");
+  let permission;
+  try {
+    permission = gh([
+      "api",
+      `repos/${repo}/collaborators/${commenter}/permission`,
+      "--jq",
+      ".permission"
+    ]).trim();
+  } catch {
+    permission = void 0;
+  }
+  return canForce(commenter, required2("REPO_OWNER"), permission);
+}
 function main() {
   const diff = readFileSync(required2("DIFF_FILE"), "utf8");
-  const { lines, maxLines, tooLarge } = checkDiffSize(
+  const { lines, total, maxLines, tooLarge } = checkDiffSize(
     diff,
-    parseMaxDiffLines(process.env["MAX_DIFF_LINES"])
+    parseMaxDiffLines(process.env["MAX_DIFF_LINES"]),
+    parseGlobs(process.env["COUNT_EXCLUDE"])
   );
+  const summary = `${String(lines)} counted lines (${String(total)} in total)`;
+  if (tooLarge && forceAllowed()) {
+    appendFileSync(required2("GITHUB_OUTPUT"), "too_large=false\n");
+    console.log(
+      `::notice title=Size limit bypassed::/review force skipped the size gate. The diff has ${summary}, over the limit of ${String(maxLines)}.`
+    );
+    return;
+  }
   appendFileSync(required2("GITHUB_OUTPUT"), `too_large=${String(tooLarge)}
 `);
   if (!tooLarge) {
-    console.log(`Diff has ${String(lines)} changed lines (limit ${String(maxLines)}).`);
+    console.log(`Diff has ${summary} (limit ${String(maxLines)}).`);
     return;
   }
   const repo = required2("GITHUB_REPOSITORY");
   const prNumber = required2("PR_NUMBER");
-  writeBodyBlock(`repos/${repo}/pulls/${prNumber}`, tooLargeBlock(lines, maxLines));
+  writeBodyBlock(`repos/${repo}/pulls/${prNumber}`, tooLargeBlock(lines, total, maxLines));
   console.log(
-    `::notice title=Review skipped::The diff has ${String(lines)} changed lines, over the limit of ${String(maxLines)}.`
+    `::notice title=Review skipped::The diff has ${summary}, over the limit of ${String(maxLines)}.`
   );
 }
 try {

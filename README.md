@@ -7,7 +7,8 @@ It reads the pull request diff, asks Gemini (read-only tools) for findings, then
 - posts inline comments labelled with a priority (P1, P2, P3) and a category (Bug, Security, Data, Test, Performance, Maintainability), with one-click suggestion blocks where the fix is local
 - writes an "AI review" block into the pull request description with a confidence score, a tally, gaps, key points, an optional Mermaid diagram and a table of important files
 - skips anything already commented on, and skips pull requests from forks
-- skips pull requests whose diff is over `max_diff_lines`, and says so in the description instead
+- skips pull requests whose code diff is over `max_diff_lines` (tests, fixtures, snapshots, lockfiles and generated files do not count), and says so in the description instead; the owner can override with `/review force`
+- reacts so progress is visible: 👀 when it starts, then 👍 (review posted), 😕 (failed) or 👎 (skipped: too large, fork or nothing to review). The reactions go on the triggering comment for `issue_comment` events and on the pull request otherwise, and the 👀 stays
 - writes a cost line to the job summary and the log: requests, tool calls, input tokens (cached and uncached), output tokens and an estimated USD cost
 
 ## Usage
@@ -36,21 +37,34 @@ For `issue_comment` triggers, check out `refs/pull/<number>/head` instead; the a
 
 ## Inputs
 
-| Input                           | Required | Default                                             | Description                                                                                                     |
-| ------------------------------- | -------- | --------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `gemini_api_key`                | yes      |                                                     | Gemini API key from Google AI Studio.                                                                           |
-| `github_token`                  | yes      |                                                     | Pass `${{ github.token }}`. Needs `pull-requests: write`.                                                       |
-| `model`                         | no       | `gemini-4-neon`                                     | Gemini model name.                                                                                              |
-| `context_path`                  | no       | `.github/review-context.md`                         | Optional file in the caller repo, appended to the generic prompt.                                               |
-| `exclude`                       | no       | lockfiles, `build/**`, `dist/**`, `drizzle/meta/**` | Newline-separated globs left out of the review.                                                                 |
-| `max_comments`                  | no       | `8`                                                 | Maximum inline comments.                                                                                        |
-| `pr_number`                     | no       | from the event                                      | Pull request number.                                                                                            |
-| `max_diff_lines`                | no       | `1500`                                              | Largest diff reviewed, in changed lines (added plus removed) after `exclude`. Larger pull requests are skipped. |
-| `input_cost_per_million`        | no       | `3`                                                 | USD per million uncached input tokens, for the cost estimate.                                                   |
-| `cached_input_cost_per_million` | no       | `0.30`                                              | USD per million cached input tokens, for the cost estimate.                                                     |
-| `output_cost_per_million`       | no       | `15`                                                | USD per million output tokens (candidates plus thoughts), for the cost estimate.                                |
+| Input                           | Required | Default                                                             | Description                                                                                                     |
+| ------------------------------- | -------- | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `gemini_api_key`                | yes      |                                                                     | Gemini API key from Google AI Studio.                                                                           |
+| `github_token`                  | yes      |                                                                     | Pass `${{ github.token }}`. Needs `pull-requests: write`, which also covers the reactions.                      |
+| `model`                         | no       | `gemini-4-neon`                                                     | Gemini model name.                                                                                              |
+| `context_path`                  | no       | `.github/review-context.md`                                         | Optional file in the caller repo, appended to the generic prompt.                                               |
+| `exclude`                       | no       | lockfiles, `build/**`, `dist/**`, `drizzle/meta/**`                 | Newline-separated globs left out of the review.                                                                 |
+| `count_exclude`                 | no       | tests, fixtures, snapshots, lockfiles, `dist/**`, `drizzle/meta/**` | Newline-separated globs left out of the `max_diff_lines` count but still reviewed.                              |
+| `max_comments`                  | no       | `8`                                                                 | Maximum inline comments.                                                                                        |
+| `pr_number`                     | no       | from the event                                                      | Pull request number.                                                                                            |
+| `max_diff_lines`                | no       | `1500`                                                              | Largest diff reviewed, in changed lines (added plus removed) after `exclude`. Larger pull requests are skipped. |
+| `input_cost_per_million`        | no       | `3`                                                                 | USD per million uncached input tokens, for the cost estimate.                                                   |
+| `cached_input_cost_per_million` | no       | `0.30`                                                              | USD per million cached input tokens, for the cost estimate.                                                     |
+| `output_cost_per_million`       | no       | `15`                                                                | USD per million output tokens (candidates plus thoughts), for the cost estimate.                                |
+
+The default `count_exclude` is `**/*.spec.*`, `**/*.test.*`, `**/__tests__/**`, `**/fixtures/**`, `**/*.snap`, `**/drizzle/meta/**`, `**/dist/**`, `**/*.lock` and `**/pnpm-lock.yaml`. The "too large" note in the description reports both the counted lines and the total.
 
 The context file is where a repository describes its stack and what the reviewer should focus on or ignore.
+
+## Reactions and permissions
+
+Reactions are added with `gh api` and never fail the job: each step is `continue-on-error` and errors are swallowed. The final reaction runs even when earlier steps fail. The 👀 is kept so the history stays visible.
+
+Reactions on a comment (`POST /repos/{repo}/issues/comments/{id}/reactions`) and on a pull request (`POST /repos/{repo}/issues/{number}/reactions`) accept either `issues: write` or `pull-requests: write` per GitHub's REST docs, so the `pull-requests: write` the review already needs is enough and `issues: write` is not required. If a reaction does not appear, the step swallowed a permission error; check that the token has `pull-requests: write`.
+
+## /review force
+
+On an `issue_comment` event, a comment whose trimmed body is exactly `/review force` skips the size gate for that run and prints a notice that the limit was bypassed. It is honoured only when the commenter is the repository owner or has `admin`, `maintain` or `write` access (checked with `gh api repos/{repo}/collaborators/{user}/permission`). Anyone else gets the normal gate. The calling workflow must still let `/review force` through its own trigger filter (for example `startsWith(github.event.comment.body, '/review')`).
 
 ## Keeping reviews cheap
 

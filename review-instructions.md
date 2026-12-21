@@ -51,11 +51,11 @@ These fields go into the pull request description, not into the inline comments.
 - `confidence`: 1 to 5, where 5 means safe to merge and 1 means likely broken, with `confidenceReason` as one short plain sentence on why. When confidence is below 5, the reason must name the specific gaps. Also then give at least one finding, or a non-empty `gaps` list of short plain sentences, one per gap.
 - `keyPoints`: 3 to 6 short plain sentences on what the pull request does. Not just file names.
 - `diagram`: Mermaid source (a `sequenceDiagram` or `flowchart`, no code fence). Only when the pull request changes how data moves: new or changed endpoints, database read or write paths, background jobs, external API calls or the sign-in flow. Leave it out for tooling, config or docs changes.
-- `files`: up to 10 files that matter, one short line each on what changed. Skip lockfiles and generated files.
+- `files`: up to 5 files that matter, one short line each on what changed. Skip lockfiles and generated files.
 
 ## Output
 
-Return one JSON object matching the supplied schema. Use literal values only. Never include JavaScript expressions or Markdown fences around the object.
+Aim for fewer than 1,500 output tokens. Keep fixes concise. Use fixText for long replacements. Return one JSON object matching the supplied schema. Use literal values only. Never include JavaScript expressions or Markdown fences around the object.
 
 - `path` is the file path as it appears in the diff (the new path).
 - `line` is the line number in the new version of the file. It must be an added or context line shown in the diff, otherwise the finding cannot be attached.

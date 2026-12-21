@@ -84,7 +84,7 @@ On an `issue_comment` event, a comment whose trimmed body is exactly `/review fo
 
 ## Keeping reviews cheap
 
-Gemini receives one request with eight lines of context per diff hunk, existing inline comments and optional project context. The model cannot browse files. The serialized request is capped at 128 KiB, even with `/review force`. Output is capped at 8,192 tokens. A blocked, truncated or invalid response stops the run without a retry or a verdict.
+Gemini receives one request with eight lines of context per diff hunk, existing inline comments and optional project context. The model cannot browse files. The serialized request is capped at 128 KiB, even with `/review force`. Gemini 4 Neon uses low thinking effort. Output is capped at 8,192 tokens including thinking. A blocked, truncated or invalid response stops the run without a retry or a verdict.
 
 The estimate uses Gemini usage metadata, including cached and thinking tokens. Set the three `*_cost_per_million` inputs to match your pricing.
 

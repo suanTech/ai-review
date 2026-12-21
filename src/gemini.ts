@@ -34,6 +34,9 @@ function requestBody(input: Input) {
 		generationConfig: {
 			candidateCount: 1,
 			maxOutputTokens: 8192,
+			...(/^(models\/)?gemini-4-neon(?:-|$)/.test(input.model)
+				? { thinkingConfig: { thinkingLevel: 'LOW' } }
+				: {}),
 			responseFormat: { text: { mimeType: 'APPLICATION_JSON', schema: outputSchema() } }
 		}
 	});
@@ -69,7 +72,13 @@ export async function generateReview(
 	}
 	const response = responseSchema.safeParse(data);
 	if (!response.success) {
-		throw new Error('Gemini returned no complete review. Check token limits or safety filters.');
+		const reason = z
+			.object({
+				candidates: z.array(z.object({ finishReason: z.string().regex(/^[A-Z_]{1,50}$/) }))
+			})
+			.safeParse(data);
+		const finish = reason.data?.candidates[0]?.finishReason ?? 'NO_COMPLETE_CANDIDATE';
+		throw new Error(`Gemini returned no complete review (${finish}). No retry.`);
 	}
 	const text = response.data.candidates[0].content.parts
 		.filter((p) => !p.thought)

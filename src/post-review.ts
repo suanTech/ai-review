@@ -2,7 +2,6 @@ import { appendFileSync, readFileSync } from 'node:fs';
 import { buildPlan, parseDiffLines, parseExistingComments, parseReview } from './review.ts';
 import { gh, required, writeBodyBlock } from './gh.ts';
 import {
-	isApprovalDenied,
 	parseApproveMinConfidence,
 	parseRequestChangesOn,
 	postWithFallback,
